@@ -1368,10 +1368,15 @@ function checkImport(text){
 }
 function applyImport(n,merge){
   const old=S.months;
+  /* an app with no entries yet has nothing to keep: take the backup as it is, names included */
+  if(merge&&!all().length)merge=false;
   if(merge){
     const byId=(a,b)=>{const m=new Map(a.map(x=>[x.id,x]));b.forEach(x=>{if(!m.has(x.id))m.set(x.id,x)});return[...m.values()]};
+    /* for categories and accounts, an untouched built-in default gives way to the backup's item with the same id */
+    const untouched=(x,defs)=>defs.some(d=>d.id===x.id&&d.name===x.name);
+    const byIdCfg=(a,b,defs)=>{const nb=new Map(b.map(x=>[x.id,x]));return byId(a.map(x=>nb.has(x.id)&&untouched(x,defs)?nb.get(x.id):x),b)};
     const months={...S.months};for(const k of Object.keys(n.months))months[k]=byId(months[k]||[],n.months[k]);
-    S={...S,cats:byId(S.cats,n.cats),accts:byId(S.accts,n.accts),budgets:{...n.budgets,...S.budgets},recur:byId(S.recur,n.recur),quick:byId(S.quick,n.quick),goals:byId(S.goals,n.goals),debts:byId(S.debts,n.debts),worth:{items:byId(S.worth.items,n.worth.items),hist:{...n.worth.hist,...S.worth.hist},lk:{...n.worth.lk,...S.worth.lk}},tax:{y:S.tax.y||n.tax.y,d:{...n.tax.d,...S.tax.d},map:{...n.tax.map,...S.tax.map},it:{...n.tax.it,...S.tax.it}},inv:{cats:byId(S.inv.cats,n.inv.cats),val:{...n.inv.val,...S.inv.val},vd:{...n.inv.vd,...S.inv.vd}},months};
+    S={...S,cats:byIdCfg(S.cats,n.cats,DEF_CATS),accts:byIdCfg(S.accts,n.accts,DEF_ACCTS),budgets:{...n.budgets,...S.budgets},recur:byId(S.recur,n.recur),quick:byId(S.quick,n.quick),goals:byId(S.goals,n.goals),debts:byId(S.debts,n.debts),worth:{items:byId(S.worth.items,n.worth.items),hist:{...n.worth.hist,...S.worth.hist},lk:{...n.worth.lk,...S.worth.lk}},tax:{y:S.tax.y||n.tax.y,d:{...n.tax.d,...S.tax.d},map:{...n.tax.map,...S.tax.map},it:{...n.tax.it,...S.tax.it}},inv:{cats:byIdCfg(S.inv.cats,n.inv.cats,DEF_ICATS),val:{...n.inv.val,...S.inv.val},vd:{...n.inv.vd,...S.inv.vd}},months};
   }else S={...n,pin:S.pin};
   persistAll(old);pendingImp=null;render();toast(merge?'รวมข้อมูลแล้ว':'กู้คืนข้อมูลแล้ว');
 }
