@@ -373,7 +373,7 @@ try{const j=JSON.parse(lsGet(LK)||'null');if(j)S=norm(j)}catch(e){}
 let view='home',mode='m',cur=new Date(),db=null,base=null,myId=null,unlocked=false;
 
 /* ================= storage ================= */
-const mirror=()=>{if(!lsSet(LK,JSON.stringify(S)))toast('พื้นที่ในเครื่องเต็ม กรุณาสำรองข้อมูล')};
+const mirror=()=>{if(!lsSet(LK,JSON.stringify(S)))toast('พื้นที่ในเครื่องเต็ม กรุณาสำรองข้อมูล');gsSoon()};
 const q={};
 function persist(key){
   mirror();
@@ -423,7 +423,69 @@ function shrink(file){return new Promise((res,rej)=>{const u=URL.createObjectURL
       mirror();render();checkLock();
     },e=>{clearTimeout(timer);sync.textContent='บันทึกในเครื่องนี้'});
   }catch(e){sync.textContent='บันทึกในเครื่องนี้'}
+  finally{setTimeout(()=>{if(gsOn())gsSync()},0)}
 })();
+
+/* ================= Google Sheet sync (installed / GitHub app) =================
+   One JSON copy of the ledger lives in the user's own Google Sheet (Apps Script web app).
+   Every save pushes; opening the app, coming back to it, going online and every minute pulls.
+   Changes from two devices are merged per entry against the last synced copy (oleto-gsync-base). */
+var GK='oleto-gsync',GB='oleto-gsync-base';
+var GS={cfg:null,busy:false,again:false,t:null,st:'',applying:false};
+try{GS.cfg=JSON.parse(lsGet(GK)||'null')}catch(e){}
+function gsOn(){return !!(GS&&GS.cfg&&GS.cfg.url&&!base)}
+function gsStatus(t){GS.st=t;const s=$('#sync');if(s&&gsOn())s.textContent=t;const b=$('#gsst');if(b)b.textContent=t}
+function gsSoon(){if(!gsOn()||GS.applying)return;clearTimeout(GS.t);gsStatus('รอซิงก์…');GS.t=setTimeout(gsSync,1500)}
+function gsData(){const o={};CFG.filter(k=>k!=='pin').forEach(k=>o[k]=S[k]);o.months=S.months;return o}
+/* same content regardless of item order: for comparing only */
+function gsKey(o){if(!o)return'';const r={};CFG.filter(k=>k!=='pin').forEach(k=>r[k]=o[k]===undefined?null:o[k]);r.months={};
+  Object.keys(o.months||{}).sort().forEach(k=>{const xs=o.months[k]||[];if(xs.length)r.months[k]=[...xs].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0)});return JSON.stringify(r)}
+function gsMerge(loc,rem,bas){
+  const J=JSON.stringify,items=o=>{const m=new Map();Object.values(o&&o.months||{}).flat().forEach(x=>{if(x&&x.id)m.set(x.id,x)});return m};
+  const L=items(loc),R=items(rem),B=items(bas),out=[];
+  new Set([...L.keys(),...R.keys()]).forEach(id=>{const l=L.get(id),r=R.get(id),b=B.get(id);
+    if(l&&r)out.push(b&&J(l)===J(b)?r:l);          /* on both: an edit made here wins, else take theirs */
+    else if(l){if(!b||J(l)!==J(b))out.push(l)}     /* only here: new here → keep; synced before → deleted elsewhere */
+    else if(!b||J(r)!==J(b))out.push(r)});          /* only there: new there → keep; synced before → deleted here */
+  const res={months:{}};out.forEach(x=>{const k=mk(x.date);(res.months[k]=res.months[k]||[]).push(x)});
+  CFG.filter(k=>k!=='pin').forEach(k=>{const l=loc[k],r=rem[k],b=bas?bas[k]:undefined;res[k]=r===undefined?l:b!==undefined&&J(l)===J(b)?r:l});
+  return res;
+}
+async function gsCall(body){
+  const r=await fetch(GS.cfg.url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({k:GS.cfg.key||'',...body}),redirect:'follow'});
+  const j=await r.json();if(j&&j.err==='key')throw new Error('key');if(!j||j.err&&j.err!=='conflict')throw new Error(j&&j.err||'bad');return j;
+}
+function gsApply(d){GS.applying=true;try{S={...norm(d),pin:S.pin};lsSet(LK,JSON.stringify(S));render()}finally{GS.applying=false}}
+async function gsSync(){
+  if(!gsOn())return;
+  if(GS.busy){GS.again=true;return}
+  clearTimeout(GS.t);
+  if(navigator.onLine===false){gsStatus('ออฟไลน์ · จะซิงก์เมื่อมีเน็ต');return}
+  GS.busy=true;gsStatus('กำลังซิงก์…');
+  try{
+    let bas=null;try{bas=JSON.parse(lsGet(GB)||'null')}catch(e){}
+    let rem=await gsCall({op:'get'});
+    for(let i=0;i<5;i++){
+      if(rem.data&&!bas){GS.applying=true;try{applyImport(norm(rem.data),true)}finally{GS.applying=false}}  /* first link on this device */
+      const loc=gsData();
+      const next=rem.data&&bas?gsMerge(loc,rem.data,bas):loc;
+      if(gsKey(next)!==gsKey(loc))gsApply(next);
+      const nd=gsData();
+      if(gsKey(nd)!==gsKey(rem.data)){
+        const p=await gsCall({op:'put',rev:rem.rev,data:nd});
+        if(p.err==='conflict'){rem={rev:p.rev,data:p.data};bas=bas||null;continue}
+        rem={rev:p.rev,data:nd};
+      }
+      lsSet(GB,JSON.stringify(rem.data));bas=rem.data;
+      break;
+    }
+    const t=new Date();gsStatus('ซิงก์แล้ว ✓ '+String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0'));
+  }catch(e){gsStatus(e&&e.message==='key'?'รหัสลับไม่ตรงกับใน Google Sheet':'ซิงก์ไม่สำเร็จ · จะลองใหม่')}
+  finally{GS.busy=false;if(GS.again){GS.again=false;setTimeout(gsSync,300)}}
+}
+addEventListener('online',()=>gsSync());
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')gsSync()});
+setInterval(()=>{if(document.visibilityState==='visible')gsSync()},60000);
 
 /* ================= data helpers ================= */
 const all=()=>Object.values(S.months).flat();
@@ -739,8 +801,19 @@ V.accts=()=>{
   <div class="note">รูดบัตรเครดิต = บันทึก "รายจ่าย" จากบัตร · จ่ายบิลบัตร = บันทึก "โอน/ถอน" จากบัญชีธนาคารไปบัตร · ยอดบัญชีประเภทเงินสดและธนาคารจะรวมในช่อง "เงินสด" และ "เงินในธนาคาร" ของหน้าภาพรวม · แตะ "แก้ไข" เพื่อเปลี่ยนชื่อ ประเภท หรือลบบัญชี (ถ้ามีรายการ เลือกย้ายไปบัญชีอื่นก่อนลบ) · ลูกศร ↑↓ เปลี่ยนลำดับ</div>`;
 };
 V.backup=()=>{
-  const n=all().length;
-  return `<div class="card" style="margin-top:0"><h4>สำรองข้อมูล (${n} รายการ)</h4>
+  const n=all().length,c=GS.cfg||{};
+  const gs=base?`<div class="card" style="margin-top:0"><h4>ซิงก์ข้อมูล</h4><div class="note">ลิงก์นี้ซิงก์กับบัญชี Claude ของคุณให้อัตโนมัติอยู่แล้ว</div></div>`
+   :c.url?`<div class="card" style="margin-top:0"><h4>ซิงก์กับ Google Sheet</h4>
+  <div class="note" id="gsst">${esc(GS.st||'เชื่อมต่อแล้ว')}</div>
+  <div class="note">บันทึกเมื่อไหร่ก็ซิงก์ทันที และดึงข้อมูลใหม่ทุกครั้งที่เปิดแอป ถ้าไม่มีเน็ตจะเก็บไว้ในเครื่องแล้วซิงก์ให้เองเมื่อมีเน็ต (ไม่รวมรูปใบเสร็จและ PIN)</div>
+  <button class="btn" data-a="gsnow" style="margin-top:8px">ซิงก์ตอนนี้</button>
+  <button class="btn ghost" data-a="gsoff">เลิกเชื่อมต่อเครื่องนี้</button></div>`
+   :`<div class="card" style="margin-top:0"><h4>ซิงก์กับ Google Sheet</h4>
+  <div class="note">ให้มือถือและคอมใช้ข้อมูลชุดเดียวกัน และอัปเดตเองทุกครั้งที่บันทึก</div>
+  <label for="gsurl">ลิงก์ Web app (https://script.google.com/…/exec)</label><input class="inp" id="gsurl" inputmode="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec">
+  <label for="gskey">รหัสลับ (KEY ในโค้ด)</label><input class="inp" id="gskey" autocomplete="off" spellcheck="false">
+  <button class="btn" data-a="gslink" style="margin-top:8px">เชื่อมต่อ</button></div>`;
+  return gs+`<div class="card"><h4>สำรองข้อมูล (${n} รายการ)</h4>
   <button class="btn" data-a="dl" style="margin-top:8px">ดาวน์โหลดไฟล์สำรอง (.json)</button>
   <button class="btn soft" data-a="cpjson">คัดลอกข้อมูลสำรองเป็นข้อความ</button>
   <button class="btn soft" data-a="csv">คัดลอกเป็น CSV (วางใน Excel/Sheets)</button>
@@ -1440,6 +1513,15 @@ const A={
   ddel:el=>{if(!arm(el,'ยืนยัน?'))return;S.debts=S.debts.filter(x=>x.id!==el.dataset.id);persist('cfg');render()},
   addacct:()=>{const n=val('an').trim();if(!n)return toast('กรุณาใส่ชื่อบัญชี');S.accts.push({id:'a'+uid(),name:n.slice(0,30),kind:KIND[val('ak')]?val('ak'):'bank'});persist('cfg');render();toast('เพิ่มบัญชีแล้ว')},
   delacct:el=>{if(!arm(el,'ยืนยันลบ?'))return;S.accts=S.accts.filter(a=>a.id!==el.dataset.id);persist('cfg');render()},
+  gslink:async()=>{const url=$('#gsurl').value.trim(),key=$('#gskey').value.trim();
+    if(!/^https:\/\/script\.google(usercontent)?\.com\/.+/.test(url)){toast('ลิงก์ต้องขึ้นต้นด้วย https://script.google.com/');return}
+    if(!key){toast('ใส่รหัสลับด้วย');return}
+    GS.cfg={url,key};lsSet(GK,JSON.stringify(GS.cfg));try{localStorage.removeItem(GB)}catch(e){}
+    GS.st='กำลังเชื่อมต่อ…';render();await gsSync();
+    if(/รหัสลับ|ไม่สำเร็จ/.test(GS.st)){toast(GS.st);GS.cfg=null;try{localStorage.removeItem(GK)}catch(e){}$('#sync').textContent='บันทึกในเครื่องนี้';render()}
+    else{toast('เชื่อมต่อแล้ว ข้อมูลจะซิงก์อัตโนมัติ');render()}},
+  gsnow:()=>gsSync(),
+  gsoff:el=>{if(!arm(el,'ยืนยันเลิกเชื่อมต่อ?'))return;GS.cfg=null;try{localStorage.removeItem(GK);localStorage.removeItem(GB)}catch(e){}$('#sync').textContent='บันทึกในเครื่องนี้';toast('เลิกเชื่อมต่อแล้ว ข้อมูลในเครื่องยังอยู่');render()},
   dl:()=>download(),
   cpjson:()=>copy(JSON.stringify(exportObj()),'คัดลอกข้อมูลสำรองแล้ว เก็บไว้ในโน้ตหรือส่งให้ตัวเอง'),
   csv:()=>copy(csv(),'คัดลอก CSV แล้ว '+all().length+' รายการ'),

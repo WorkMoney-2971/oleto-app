@@ -1,6 +1,6 @@
 // รับจ่าย OLETO — offline service worker.
 // Bump VERSION on every release: that is what tells installed phones a new version exists.
-const VERSION = '2026-12-12.5';
+const VERSION = '2026-12-12.6';
 const APP = 'rjo-app-' + VERSION;
 const FONTS = 'rjo-fonts';
 const FILES = ['./', './index.html', './manifest.webmanifest',
